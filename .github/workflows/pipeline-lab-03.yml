@@ -1,0 +1,27 @@
+name: pipeline-lab-03
+
+on:
+  push:
+    paths:
+      - 'lab-03/**'
+      - '.github/workflows/pipeline-lab-03.yml'
+      - '.github/workflows/_build-and-test.yml'
+      - '.github/workflows/_qa.yml'
+      - '.github/actions/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  build:
+    uses: ./.github/workflows/_build-and-test.yml
+    with:
+      path: lab-03
+
+  qa:
+    needs: build
+    uses: ./.github/workflows/_qa.yml
+    with:
+      image: ${{ needs.build.outputs.image }}

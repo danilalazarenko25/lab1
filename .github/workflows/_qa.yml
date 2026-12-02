@@ -1,0 +1,31 @@
+name: _qa
+
+on:
+  workflow_call:
+    inputs:
+      image:
+        description: the image to test, as image@sha256:...
+        required: true
+        type: string
+
+jobs:
+  qa:
+    runs-on: ubuntu-latest
+    env:
+      QA_IMAGE: ${{ inputs.image }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: pull exactly what was published
+        run: docker pull "$QA_IMAGE"
+      - name: stand the stack up
+        run: docker compose -f lab-03/qa/compose.qa.yaml up -d --wait
+      - name: run the suite
+        run: |
+          pip install -r lab-03/requirements-dev.txt requests==2.32.3
+          QA_BASE_URL=http://localhost:8080 python -m pytest lab-03/qa -q
+      - name: tear it down
+        if: always()
+        run: docker compose -f lab-03/qa/compose.qa.yaml down -v

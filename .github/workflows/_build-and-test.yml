@@ -20,7 +20,7 @@ jobs:
       - uses: actions/cache@v6
         with:
           path: ~/.cache/pip
-          key: pip-${{ runner.os }}-${{ hashFiles('**/requirements*.txt') }}
+          key: pip-${{ runner.os }}-${{ hashFiles(format('{0}/requirements*.txt', inputs.path)) }}
           restore-keys: |
             pip-${{ runner.os }}-
       - uses: ./.github/actions/install-and-test

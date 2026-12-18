@@ -12,6 +12,11 @@ on:
   pull_request:
     paths: *code
   workflow_dispatch:
+    inputs:
+      reset_db:
+        description: wipe integration's database once
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -121,6 +126,8 @@ jobs:
         with:
           login: ${{ steps.cert.outputs.login }}
           state_name: lab-05-integration
+      - if: inputs.reset_db
+        run: docker rm -f integration-db && docker volume rm integration-pgdata
       - run: |
           terraform init -no-color -reconfigure \
             -backend-config="address=${{ steps.state.outputs.address }}" \

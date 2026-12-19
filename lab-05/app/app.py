@@ -20,12 +20,17 @@ Do not change this file in lab 5. Lab 6 changes it, and that is lab 6.
 """
 import hashlib
 import json
+import logging
 import os
 import socket
 import time
+import uuid
 from pathlib import Path
 
-from flask import Flask, jsonify, request
+from flask import Flask, Response, g, jsonify, request
+from prometheus_client import CONTENT_TYPE_LATEST, Counter, Histogram, generate_latest
+from werkzeug.exceptions import HTTPException
+from werkzeug.serving import make_server
 
 app = Flask(__name__)
 
@@ -58,6 +63,20 @@ IMAGE_DIGEST = os.environ.get("IMAGE_DIGEST", "unknown")
 
 DB_RETRIES = int(os.environ.get("DB_RETRIES", "30"))
 COUNTER_FILE = Path(os.environ.get("COUNTER_FILE", "/tmp/visits.txt"))
+
+BUCKETS = [0.001, 0.0025, 0.005, 0.01, 0.025, 0.05, 0.1, 0.5, 1.0, 3.0]
+
+REQUESTS = Counter("app_requests_total", "Requests served.", ["route", "status"])
+ERRORS = Counter("app_errors_total", "Requests that failed with a 5xx.")
+LATENCY = Histogram("app_request_seconds", "Request latency.", buckets=BUCKETS)
+
+logging.getLogger("werkzeug").disabled = True
+
+
+def log(level, msg, **kw):
+    print(json.dumps({"ts": time.time(), "level": level, "msg": msg,
+                      "env": APP_ENV, **kw}), flush=True)
+
 
 CATALOGUE = [
     {"sku": "cat-001", "name": "Marsik", "price": 42.0},
@@ -118,12 +137,12 @@ def init_db():
                     "CREATE TABLE IF NOT EXISTS visits ("
                     "  id serial PRIMARY KEY, at timestamptz DEFAULT now())"
                 )
-            print(f"db ready after {attempt} attempt(s)", flush=True)
+            log("info", "db ready", attempts=attempt)
             return True
         except Exception as exc:  # noqa: BLE001 — any driver error means "not yet"
-            print(f"db not ready ({attempt}/{DB_RETRIES}): {exc}", flush=True)
+            log("warning", "db not ready", attempt=attempt, error=str(exc)[:200])
             time.sleep(1)
-    print("giving up on the database — /visits will answer 503", flush=True)
+    log("error", "giving up on the database, /visits will answer 503")
     return False
 
 
@@ -141,7 +160,46 @@ def bump_file():
     return n
 
 
+@app.before_request
+def start():
+    g.rid = request.headers.get("X-Request-ID") or uuid.uuid4().hex[:16]
+    g.start = time.perf_counter()
+    if request.path != "/metrics":
+        log("info", "request started", request_id=g.rid,
+            method=request.method, path=request.path)
+
+
+@app.after_request
+def finish(resp):
+    route = request.url_rule.rule if request.url_rule else "unmatched"
+    resp.headers["X-Request-ID"] = g.rid
+    if route == "/metrics":
+        return resp
+    took = time.perf_counter() - g.start
+    REQUESTS.labels(route=route, status=str(resp.status_code)).inc()
+    LATENCY.observe(took)
+    if resp.status_code >= 500:
+        ERRORS.inc()
+    log("error" if resp.status_code >= 500 else "info", "request finished",
+        request_id=g.rid, route=route, status=resp.status_code,
+        seconds=round(took, 4))
+    return resp
+
+
+@app.errorhandler(Exception)
+def failed(exc):
+    if isinstance(exc, HTTPException):
+        return exc
+    log("error", "unhandled error", request_id=g.rid, error=str(exc)[:200])
+    return jsonify(error="internal error"), 500
+
+
 # ── routes ───────────────────────────────────────────────────────────────────
+@app.get("/metrics")
+def metrics():
+    return Response(generate_latest(), content_type=CONTENT_TYPE_LATEST)
+
+
 @app.get("/health")
 def health():
     """Liveness. Says nothing about the database, on purpose."""
@@ -221,11 +279,8 @@ if __name__ == "__main__":
     if DATABASE_URL:
         init_db()
     port = int(os.environ.get("PORT", "8080"))
-    print(
-        f"catshop up on {port} env={APP_ENV} config={config_hash()} "
-        f"store={'postgres' if DATABASE_URL else COUNTER_FILE}",
-        flush=True,
-    )
+    log("info", "catshop up", port=port, config=config_hash(),
+        store="postgres" if DATABASE_URL else str(COUNTER_FILE))
     # Threaded, single process. One process is why a counter in memory is a
     # counter, which matters the moment lab 6 adds one.
-    app.run(host="0.0.0.0", port=port, threaded=True)
+    make_server("0.0.0.0", port, app, threaded=True).serve_forever()

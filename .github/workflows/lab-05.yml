@@ -90,7 +90,7 @@ jobs:
           login: ${{ steps.cert.outputs.login }}
           state_name: lab-05-edge
       - if: github.event_name != 'pull_request'
-        run: docker rm -f proxy || true
+        run: docker rm -f proxy web-0 web-1 || true
       - run: |
           terraform init -no-color -reconfigure \
             -backend-config="address=${{ steps.state.outputs.address }}" \
